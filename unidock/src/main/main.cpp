@@ -974,7 +974,16 @@ bug reporting, license agreements, and more information.      \n";
                 cudaMemGetInfo(&avail, &total);
                 printf("Available Memory = %dMiB   Total Memory = %dMiB\n",
                        int(avail / 1024 / 1024), int(total / 1024 / 1024));
-                max_gpu_memory = avail / 1024 / 1024 * 0.95;  // leave 5%
+                // Only fall back to what the card happens to have free now if no budget was
+                // declared. Overwriting unconditionally made --max_gpu_memory inert on every
+                // machine with a GPU, which in turn made the batch sizes -- and so the scores,
+                // since a pose's random stream is its index within its batch -- depend on
+                // whatever else was using the card when this process started.
+                if (max_gpu_memory <= 0) {
+                    max_gpu_memory = avail / 1024 / 1024 * 0.95;  // leave 5%
+                } else {
+                    printf("Using declared memory budget = %dMiB\n", max_gpu_memory);
+                }
             }
 
             if (max_gpu_memory > 0 && max_gpu_memory < max_memory) {
@@ -989,14 +998,20 @@ bug reporting, license agreements, and more information.      \n";
                 all_ligands.clear();
                 int next_batch_index
                     = std::min(int(batch_index + ligand_batch_limit), int(ligand_names.size()));
+                // Give every ligand its own slot, so the parsed list is in index order whatever
+                // order the threads finish in. Appending under a critical section put the list in
+                // thread-completion order, which made the size groups -- and so the batches, and
+                // so the scores -- depend on OMP_NUM_THREADS and on scheduling luck. Writing to
+                // distinct elements needs no critical section, so this also drops the serialized
+                // append that every parse had to queue for.
+                all_ligands.resize(next_batch_index - batch_index);
 #pragma omp parallel for
                 for (int ligand_count = batch_index; ligand_count < next_batch_index;
                      ++ligand_count) {
                     auto& ligand = ligand_names[ligand_count];
                     auto l = parse_ligand_from_file_no_failure(
                         ligand, v.m_scoring_function->get_atom_typing(), keep_H);
-#pragma omp critical
-                    all_ligands.emplace_back(std::make_pair(ligand, l));
+                    all_ligands[ligand_count - batch_index] = std::make_pair(ligand, l);
                 }
                 batch_index = next_batch_index;
                 /*
