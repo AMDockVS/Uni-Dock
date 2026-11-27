@@ -178,7 +178,15 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                                      &m_cuda_gpu[pose_id]);
 
         if (tile.thread_rank() == 0) {
-            curand_init(seed, pose_id, 0, &states[pose_id]);
+            // Seed by the pose's slot within its own ligand, not by its index in the batch.
+            // pose_id is batch-local, so with curand_init(seed, pose_id, ...) a ligand's random
+            // stream was decided by how many ligands sat before it in the batch: the same ligand
+            // scored differently docked alone, in a batch of 32 and in a batch of 400, and
+            // repacking the batch moved every ligand in it, not only the ones past the boundary.
+            // Slot k of every ligand now draws the stream that ligand would get docked alone,
+            // which is also what CPU Vina does -- its per-task seeds come from a generator
+            // seeded only from --seed, so two ligands run separately share their task seeds.
+            curand_init(seed, pose_id % threads_per_ligand, 0, &states[pose_id]);
             g.lig_torsion_size = tmp.lig_torsion_size;
         }
         tile.sync();
@@ -258,17 +266,23 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
 template <unsigned int TileSize = 32,typename Config>
 __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kernel(
     m_cuda_t_<Config> *m_cuda_global, ig_cuda_t_<Config> *ig_cuda_gpu, p_cuda_t_<Config> *p_cuda_gpu,
-    float *rand_molec_struc_gpu, int bfgs_max_steps, float mutation_amplitude,
+    float *rand_molec_struc_gpu, const int *bfgs_max_steps_per_ligand, float mutation_amplitude,
     curandStatePhilox4_32_10_t *states, unsigned long long seed, float epsilon_fl,
     float *hunt_cap_gpu, float *authentic_v_gpu, output_type_cuda_t_<Config> *results,
     output_type_cuda_t_<Config> *output_aux, change_cuda_t_<Config> *change_aux, pot_cuda_t_<Config> *pot_aux,
-    matrix_d_<Config> *h_cuda_gpu, m_cuda_t_<Config> *m_cuda_gpu, int search_depth, int num_of_ligands,
+    matrix_d_<Config> *h_cuda_gpu, m_cuda_t_<Config> *m_cuda_gpu,
+    const int *search_depth_per_ligand, int num_of_ligands,
     int threads_per_ligand, bool multi_bias) {
     int bid = blockIdx.x, tid = threadIdx.x;
     int pose_id = (bid * blockDim.x + tid) / TileSize;
     if (m_cuda_global[pose_id / threads_per_ligand].m_num_movable_atoms == -1) {
         return;
     }
+    // Each ligand searches to its own depth, from its own size, instead of the whole batch
+    // inheriting a max and the last-parsed ligand's BFGS depth. One tile handles one pose and a
+    // ligand's poses all share these bounds, so the loops below stay uniform within a warp.
+    const int bfgs_max_steps = bfgs_max_steps_per_ligand[pose_id / threads_per_ligand];
+    const int search_depth = search_depth_per_ligand[pose_id / threads_per_ligand];
 
     auto tb = cg::this_thread_block();
     cg::thread_block_tile<TileSize> tile = cg::tiled_partition<TileSize>(tb);
@@ -295,7 +309,15 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                                      &m_cuda_gpu[pose_id]);
 
         if (tile.thread_rank() == 0) {
-            curand_init(seed, pose_id, 0, &states[pose_id]);
+            // Seed by the pose's slot within its own ligand, not by its index in the batch.
+            // pose_id is batch-local, so with curand_init(seed, pose_id, ...) a ligand's random
+            // stream was decided by how many ligands sat before it in the batch: the same ligand
+            // scored differently docked alone, in a batch of 32 and in a batch of 400, and
+            // repacking the batch moved every ligand in it, not only the ones past the boundary.
+            // Slot k of every ligand now draws the stream that ligand would get docked alone,
+            // which is also what CPU Vina does -- its per-task seeds come from a generator
+            // seeded only from --seed, so two ligands run separately share their task seeds.
+            curand_init(seed, pose_id % threads_per_ligand, 0, &states[pose_id]);
             g.lig_torsion_size = tmp.lig_torsion_size;
         }
         tile.sync();
@@ -2534,6 +2556,14 @@ __host__ void monte_carlo_template::do_docking_base<Config>(std::vector<model> &
     for (int l = 0; l < num_of_ligands; ++l) {
         DEBUG_PRINTF("total num_of_ligands:%d\n",num_of_ligands);
         DEBUG_PRINTF("num_of_ligands:%d\n",l);
+        // Start this ligand's random structures from a stream of its own. The generator is
+        // otherwise drawn down sequentially across the batch, so how many ligands happened to
+        // precede this one decided its starting conformations -- and a ligand docked in a batch
+        // of 400 started somewhere different from the same ligand docked on its own. Reseeding
+        // per ligand is what docking it alone does, and it is CPU Vina's own behaviour: each
+        // ligand's search is seeded from --seed and nothing else (see parallel_mc.cpp, where
+        // every task's seed comes from a generator freshly seeded per ligand).
+        generator.seed(static_cast<rng::result_type>(seed));
         model &m = m_gpu[l];
         const precalculate_byatom &p = p_gpu[l];
 
@@ -2884,12 +2914,33 @@ __host__ void monte_carlo_template::do_docking_base<Config>(std::vector<model> &
     pot_cuda_t_<Config> *pot_aux;
     checkCUDA(cudaMalloc(&pot_aux, thread * sizeof(pot_cuda_t_<Config>)));
 
+    // Per-ligand search depths. Falls back to the batch-wide scalars if the caller set none, so
+    // callers that have not been taught about these keep their old behaviour.
+    std::vector<int> search_depth_host(num_of_ligands, int(global_steps));
+    std::vector<int> bfgs_max_steps_host(num_of_ligands, quasi_newton_par_max_steps);
+    for (int l = 0; l < num_of_ligands; ++l) {
+        if (l < int(global_steps_per_ligand.size()))
+            search_depth_host[l] = int(global_steps_per_ligand[l]);
+        if (l < int(local_steps_per_ligand.size()))
+            bfgs_max_steps_host[l] = int(local_steps_per_ligand[l]);
+    }
+    int *search_depth_gpu;
+    int *bfgs_max_steps_gpu;
+    checkCUDA(cudaMalloc(&search_depth_gpu, num_of_ligands * sizeof(int)));
+    checkCUDA(cudaMalloc(&bfgs_max_steps_gpu, num_of_ligands * sizeof(int)));
+    checkCUDA(cudaMemcpy(search_depth_gpu, search_depth_host.data(),
+                         num_of_ligands * sizeof(int), cudaMemcpyHostToDevice));
+    checkCUDA(cudaMemcpy(bfgs_max_steps_gpu, bfgs_max_steps_host.data(),
+                         num_of_ligands * sizeof(int), cudaMemcpyHostToDevice));
+
     kernel<32,Config><<<thread, 32>>>(m_cuda_gpu, ig_cuda_gpu, p_cuda_gpu, rand_molec_struc_gpu,
-                               quasi_newton_par_max_steps, mutation_amplitude_float, states, seed,
+                               bfgs_max_steps_gpu, mutation_amplitude_float, states, seed,
                                epsilon_fl_float, hunt_cap_gpu, authentic_v_gpu, results_gpu,
                                results_aux, change_aux, pot_aux, h_cuda_global, m_cuda_global,
-                               global_steps, num_of_ligands, threads_per_ligand, multi_bias);
+                               search_depth_gpu, num_of_ligands, threads_per_ligand, multi_bias);
     checkCUDA(cudaDeviceSynchronize());
+    checkCUDA(cudaFree(search_depth_gpu));
+    checkCUDA(cudaFree(bfgs_max_steps_gpu));
     // Device to Host memcpy of precalculated_byatom, copy back data to p_gpu
     p_m_data_cuda_t_<Config> *p_data;
     checkCUDA(cudaMallocHost(&p_data, sizeof(p_m_data_cuda_t_<Config>) * Config::MAX_P_DATA_M_DATA_SIZE_));

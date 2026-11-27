@@ -188,13 +188,29 @@ public:
     monte_carlo_template mc;
     poses_gpu.resize(num_of_ligands, poses);
 
-    // set global_steps with cutoff, maximun for the first version
+    // Each ligand's search depth comes from its own size. Taking a max over the batch for
+    // global_steps, and plain-assigning local_steps so the batch's *last* ligand set the BFGS
+    // depth for all of them, made a ligand's search -- and so its score -- depend on which other
+    // ligands it was batched with. The scalars are still set, to the max over the batch, for the
+    // paths that read them and for the DEBUG print below.
+    mc.global_steps_per_ligand.resize(num_of_ligands);
+    mc.local_steps_per_ligand.resize(num_of_ligands);
     sz heuristic = 0;
     for (int i = 0; i < num_of_ligands; ++i) {
-        heuristic
-            = std::max(heuristic, m_model_gpu[i].num_movable_atoms()
-                                      + 10 * m_model_gpu[i].get_size().num_degrees_of_freedom());
-        mc.local_steps = unsigned((25 + m_model_gpu[i].num_movable_atoms()) / 3);
+        const sz movable_atoms = m_model_gpu[i].num_movable_atoms();
+        const sz own_heuristic
+            = movable_atoms + 10 * m_model_gpu[i].get_size().num_degrees_of_freedom();
+        heuristic = std::max(heuristic, own_heuristic);
+        unsigned own_global_steps = unsigned(70 * 3 * (50 + own_heuristic) / 2);
+        if (max_step > 0 && own_global_steps > (unsigned)max_step) {
+            own_global_steps = (unsigned)max_step;
+        }
+        mc.global_steps_per_ligand[i] = own_global_steps;
+        mc.local_steps_per_ligand[i] = unsigned((25 + movable_atoms) / 3);
+    }
+    if (!mc.local_steps_per_ligand.empty()) {
+        mc.local_steps = *std::max_element(mc.local_steps_per_ligand.begin(),
+                                           mc.local_steps_per_ligand.end());
     }
     mc.global_steps = unsigned(70 * 3 * (50 + heuristic) / 2);  // 2 * 70 -> 8 * 20 // FIXME
     // DEBUG_PRINTF("mc.global_steps = %u, max_step = %d, ��unsigned)max_step=%u\n",

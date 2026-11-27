@@ -85,7 +85,14 @@ struct monte_carlo_template {
     unsigned num_of_ligands;
     bool local_only;
     unsigned thread = 2048;  // for CUDA parallel option, num_of_ligands * threads_per_ligand
-    
+    // Per-ligand search depths, in the order the models are passed in. global_steps and
+    // local_steps above are single numbers for a whole batch -- a max over it, and (worse)
+    // whichever ligand happened to be last -- so a ligand's search depth depended on which
+    // other ligands shared its batch. These hold each ligand's own depth, taken from its own
+    // size, which is what CPU Vina does. Left empty, the scalars above are used instead.
+    std::vector<unsigned> global_steps_per_ligand;
+    std::vector<unsigned> local_steps_per_ligand;
+
     // T = 600K, R = 2cal/(K*mol) -> temperature = RT = 1.2;  global_steps = 50*lig_atoms = 2500
     monte_carlo_template()
         : max_evals(0),
