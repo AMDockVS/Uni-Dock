@@ -79,12 +79,18 @@ set(REQUIRED_BOOST_COMPONENTS
 # via quaternion.h -> conf.h -> tree.h -> model.h. Must be part of the fetched Boost so the
 # cuda target resolves these to the fetched headers, not a (possibly newer) system Boost (#189).
 set(REQUIRED_BOOST_CUDA_HEADERS math)
+# Further Boost libraries included by the sources but not linked against. With system Boost these
+# come from the global include path; with fetched Boost they only exist in the tree if they are
+# named here. ptr_container <- conf.h, log <- vina.h, utility <- parse_pdbqt.cpp,
+# random <- random.h, optional <- model.h, property_tree <- simulation_container.h.
+set(REQUIRED_BOOST_EXTRA_HEADERS ptr_container log utility random optional property_tree)
 
 Set(FETCHCONTENT_QUIET FALSE) # Needed to print downloading progress
 
 if(FETCH_BOOST)
   set(BOOST_ENABLE_CMAKE ON)
-  set(BOOST_INCLUDE_LIBRARIES ${REQUIRED_BOOST_COMPONENTS} ${REQUIRED_BOOST_CUDA_HEADERS})
+  set(BOOST_INCLUDE_LIBRARIES ${REQUIRED_BOOST_COMPONENTS} ${REQUIRED_BOOST_CUDA_HEADERS}
+                             ${REQUIRED_BOOST_EXTRA_HEADERS})
 
   # downloading a compressed release speeds up the download
   FetchContent_Declare(
@@ -118,6 +124,13 @@ add_library(boost_deps INTERFACE)
 target_link_libraries(
   boost_deps INTERFACE Boost::system Boost::thread Boost::serialization
   Boost::filesystem Boost::program_options Boost::timer)
+# Fetched Boost exposes each library as its own target carrying its own include dir, and there is
+# no global include path to fall back on, so the header-only ones have to be linked to be found.
+if(FETCH_BOOST)
+  foreach(_boost_header_lib IN LISTS REQUIRED_BOOST_CUDA_HEADERS REQUIRED_BOOST_EXTRA_HEADERS)
+    target_link_libraries(boost_deps INTERFACE Boost::${_boost_header_lib})
+  endforeach()
+endif()
 
 add_library(
   lib OBJECT
@@ -139,6 +152,11 @@ add_library(
   src/lib/vina.cpp
 )
 target_include_directories(lib PUBLIC src/lib src/cuda)
+# With fetched Boost there is no global include_directories() (unlike the system-Boost branch
+# above), so this OBJECT library sees no Boost headers unless they are linked in explicitly.
+if(FETCH_BOOST)
+  target_link_libraries(lib PUBLIC boost_deps)
+endif()
 
 add_library(cuda OBJECT src/cuda/monte_carlo.cu src/cuda/precalculate.cu)
 target_include_directories(cuda PUBLIC src/lib src/cuda)
@@ -146,7 +164,7 @@ target_include_directories(cuda PUBLIC src/lib src/cuda)
 # fetched Boost headers instead of a newer system Boost (>=1.90 breaks nvcc with a
 # "constexpr constexpr" error in boost/math). See #189.
 if(FETCH_BOOST)
-  target_link_libraries(cuda PUBLIC Boost::math)
+  target_link_libraries(cuda PUBLIC boost_deps)
 endif()
 
 # >>>>>> Libraries Definitions End
