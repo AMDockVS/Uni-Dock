@@ -33,11 +33,11 @@ The fork starts from upstream commit [`ebde3b4`](https://github.com/dptech-corp/
 | No seed given (or `--seed 0`) | GPU random numbers always use seed 0, so the printed seed cannot repeat the run | All random numbers use the printed seed, so passing it as `--seed` repeats the run | `src/lib/vina.h` |
 | Search depth | Largest value in the batch | Each ligand's own value | `src/lib/vina.h`, `src/lib/monte_carlo.h`, `src/cuda/monte_carlo.cu` |
 | Local optimization (BFGS) steps | Value of the last ligand in the batch | Each ligand's own value | `src/lib/vina.h`, `src/lib/monte_carlo.h`, `src/cuda/monte_carlo.cu` |
+| CPU math functions (`exp`, `sinf`, ...) | Taken from the system's glibc, so scores change with its version | Compiled in, from musl 1.2.5 | `src/math/`, `CMakeLists.txt` |
 | `-DFETCH_BOOST=ON` | Does not compile | Missing Boost headers added | `CMakeLists.txt` |
 
 The scoring functions and the search algorithm are not changed.
-The fork also adds two development scripts, `test/probe_determinism.sh` and `test/bench_batching.sh`.
-They contain local paths and use data that is not in this repository, so they need editing before use.
+The original code, without these changes, is in the `main` branch.
 
 ### Getting it
 
@@ -56,18 +56,22 @@ It docks 400 ligands of the DEF example set 13 times or so, and prints `ALL PASS
 ### What to expect
 
 - **Results differ from upstream batch runs**, even with the same seed. Do not mix the two in one analysis.
-- **Same result in any batch.** In a test with 700 ligands (Vina scoring, `fast` mode, one seed, RTX 3060 Ti), the best
-  score of every ligand was the same with different batch sizes, thread counts and amounts of free GPU memory.
+- **Same result in any batch.** A ligand's poses and scores do not change with the batch size, the order of the ligands,
+  the number of threads or the free GPU memory.
+- **Same result on any Linux.** They do not change with the system's glibc either (checked from 2.17 to current ones).
 - **Reproducible on your GPU.** With the same GPU model, program build, inputs, settings and nonzero `--seed`, a run gives
   the same results. Scores can differ slightly on a different GPU model.
 - **Its own version.** The program reports `v1.2.0+amdock.1`, so its logs can be told from upstream's.
-- **Small speed cost.** Runs took 3.3% longer on a GTX 1060 (770 ligands) and 3.7% longer on an RTX 3060 Ti (700 ligands).
+- **Small speed cost.** Runs take about 3 to 4% longer than with upstream.
+
+It was tested on a GTX 1060 (Pascal) and an RTX 3060 Ti (Ampere). The code for the other GPU generations is included but has
+not been run; `check_release.sh` tells whether it works on yours.
 
 ### Limitations
 
-- The changes cover GPU batch docking (`--gpu_batch` and `--ligand_index`). Paired batch docking is not covered.
-- The tests above used Vina scoring in `fast` mode. Other scoring functions, search modes, flexible residues and bias
-  have not been tested.
+- The changes cover GPU batch docking (`--gpu_batch` and `--ligand_index`). Paired batch docking still does not repeat.
+- Vina, Vinardo and AD4 scoring, and the `fast`, `balance` and `detail` modes with Vina, were tested. Bias was not.
+- GPU docking with flexible residues can write no poses and report no error, as in upstream.
 - `--max_gpu_memory` must be at least what one ligand needs and no more than the GPU has free, or the run can fail.
 - `conda install unidock` installs upstream Uni-Dock, without these changes.
 
@@ -124,6 +128,8 @@ Uni-Dock is licensed under the **Apache License 2.0**.
 Previously, the `unidock/` directory was licensed under LGPL 3, but as of **March 10, 2025**, the entire repository has been relicensed under Apache 2.0 for better consistency and compatibility.
 
 The changes made in this fork are distributed under the same [Apache License 2.0](./LICENSE).
+The files in `unidock/src/math/musl` are from [musl](https://musl.libc.org), under the MIT license and the other permissive
+licenses in [its COPYRIGHT file](./unidock/src/math/musl/COPYRIGHT).
 
 ## Citation
 
