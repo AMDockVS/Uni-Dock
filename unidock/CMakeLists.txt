@@ -1,3 +1,6 @@
+# Modified by the AMDockVS developers, 2026: version suffix, and FETCH_BOOST compiles.
+# See "About this fork" in README.md.
+
 cmake_minimum_required(VERSION 3.16)
 
 project(
@@ -57,7 +60,8 @@ endif()
 
 # Add preprocessor definitions
 add_compile_definitions(ENABLE_CUDA) # ENABLE_CUDA is required
-add_compile_definitions(VERSION="v${PROJECT_VERSION}")
+# The suffix tells the AMDockVS fork from upstream in --version and in the logs.
+add_compile_definitions(VERSION="v${PROJECT_VERSION}+amdock.1")
 
 # >>>>>> Language Configuration End
 

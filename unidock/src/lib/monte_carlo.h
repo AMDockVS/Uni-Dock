@@ -18,6 +18,9 @@
            The Olson Lab,
            The Scripps Research Institute
 
+   Modified by the AMDockVS developers, 2026: per-ligand search depths.
+   See "About this fork" in README.md.
+
 */
 
 #ifndef VINA_MONTE_CARLO_H

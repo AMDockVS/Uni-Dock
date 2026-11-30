@@ -18,6 +18,10 @@
            The Olson Lab,
            The Scripps Research Institute
 
+   Modified by the AMDockVS developers, 2026: a ligand's random numbers, starting conformations and search
+   depth no longer depend on the other ligands in its GPU batch.
+   See "About this fork" in README.md.
+
 */
 
 

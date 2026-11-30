@@ -18,6 +18,10 @@
                    The Olson Lab,
                    The Scripps Research Institute
 
+   Modified by the AMDockVS developers, 2026: ligands are kept in input order, and --max_gpu_memory is used
+   when given.
+   See "About this fork" in README.md.
+
 */
 
 #include <cstddef>
