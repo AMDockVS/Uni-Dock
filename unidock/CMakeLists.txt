@@ -1,4 +1,5 @@
-# Modified by the AMDockVS developers, 2026: version suffix, and FETCH_BOOST compiles.
+# Modified by the AMDockVS developers, 2026: version suffix, FETCH_BOOST compiles,
+# and the math functions are compiled in.
 # See "About this fork" in README.md.
 
 cmake_minimum_required(VERSION 3.16)
@@ -8,7 +9,7 @@ project(
   VERSION 1.2.0
   DESCRIPTION "GPU-Accelerated Docking with 1000-fold speedup"
   HOMEPAGE_URL "https://github.com/dptech-corp/Uni-Dock"
-  LANGUAGES CXX CUDA)
+  LANGUAGES C CXX CUDA)
 set(VINA_BIN_NAME unidock)
 
 # Make sure the default is a release build
@@ -171,6 +172,17 @@ if(FETCH_BOOST)
   target_link_libraries(cuda PUBLIC boost_deps)
 endif()
 
+# The CPU math functions, so that the scores do not depend on the system's glibc: see src/math/README.md.
+# Objects, not an archive: they must win over libm whatever the link order. Fixed flags: no contraction
+# to FMA and no fast math, whatever the rest is built with, so that every build rounds alike.
+file(GLOB MATH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/math/musl/*.c)
+add_library(math_functions OBJECT ${MATH_SOURCES})
+target_include_directories(math_functions PRIVATE src/math/musl)
+target_compile_definitions(math_functions PRIVATE _GNU_SOURCE=)
+target_compile_options(math_functions PRIVATE
+  -std=c99 -O2 -fno-builtin -fno-fast-math -ffp-contract=off -frounding-math
+  -fvisibility=hidden -include ${CMAKE_CURRENT_SOURCE_DIR}/src/math/shim.h)
+
 # >>>>>> Libraries Definitions End
 
 # >>>>>> Binaries Definitions Begin
@@ -178,7 +190,7 @@ endif()
 # >>> Main binary (unidock)
 add_executable(${VINA_BIN_NAME} src/main/main.cpp)
 target_link_libraries(${VINA_BIN_NAME} PRIVATE
-  boost_deps cuda lib
+  boost_deps cuda lib math_functions
   OpenMP::OpenMP_CXX
 )
 install(TARGETS ${VINA_BIN_NAME})
@@ -198,7 +210,7 @@ target_include_directories(split PRIVATE src/lib)
 file(GLOB_RECURSE TEST_SOURCES ${CMAKE_SOURCE_DIR}/unittest/*.cpp)
 add_executable(unit_tests ${TEST_SOURCES})
 target_link_libraries(unit_tests PRIVATE
-  boost_deps lib cuda
+  boost_deps lib cuda math_functions
   OpenMP::OpenMP_CXX
   Catch2::Catch2WithMain
 )

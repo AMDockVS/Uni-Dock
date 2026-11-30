@@ -56,6 +56,9 @@ glibc="$("$gcc-objdump" -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail
 [ "$glibc" = GLIBC_2.17 ] || { echo "needs $glibc, not GLIBC_2.17" >&2; exit 1; }
 extra="$(readelf -d "$binary" | grep NEEDED | grep -vE 'lib(rt|pthread|dl|m|c)\.so|ld-linux' || true)"
 [ -z "$extra" ] || { echo "unexpected libraries: $extra" >&2; exit 1; }
+math="$(readelf --dyn-syms -W "$binary" | awk '$7 == "UND" { sub(/@.*/, "", $8); print $8 }' |
+  grep -xE '(exp|exp2|expm1|log|log2|log10|log1p|pow|sin|cos|sincos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|cbrt|hypot)f?' || true)"
+[ -z "$math" ] || { echo "takes math functions from the system, see src/math/README.md: "$math >&2; exit 1; }
 if readelf -d "$binary" | grep -qE 'RPATH|RUNPATH'; then echo "has an RPATH" >&2; exit 1; fi
 if grep -qaF -e "$work" -e "$source" -e "$HOME/" "$binary"; then echo "has local paths" >&2; exit 1; fi
 
