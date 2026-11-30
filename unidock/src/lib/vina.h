@@ -18,6 +18,9 @@
                    The Olson Lab,
                    The Scripps Research Institute
 
+   Modified by the AMDockVS developers, 2026: per-ligand search depths, and the GPU search uses the resolved seed.
+   See "About this fork" in README.md.
+
 */
 
 #ifndef VINA_H
@@ -228,6 +231,11 @@ public:
     mc.thread = exhaustiveness * num_of_ligands;
     mc.local_only = local_only;
 
+    // Search with the resolved seed, which is the one reported below. The seed argument is --seed
+    // as given, so it is 0 when no seed was chosen, and every unseeded run would then repeat the
+    // same search while reporting a different seed. For any nonzero --seed the two are equal.
+    const unsigned long long search_seed = static_cast<unsigned long long>(m_seed);
+
     // Docking search
     sstm << "Performing docking (random seed: " << m_seed << ")";
     doing(sstm.str(), m_verbosity, 0);
@@ -235,10 +243,10 @@ public:
 
     if (m_sf_choice == SF_VINA || m_sf_choice == SF_VINARDO) {
         mc.do_docking<Config>(m_model_gpu, poses_gpu, m_precalculated_byatom_gpu, m_data_list_gpu, m_grid,
-           m_grid.corner1(), m_grid.corner2(), generator, m_verbosity, seed, bias_batch_list);
+           m_grid.corner1(), m_grid.corner2(), generator, m_verbosity, search_seed, bias_batch_list);
     } else {
         mc.do_docking<Config>(m_model_gpu, poses_gpu, m_precalculated_byatom_gpu, m_data_list_gpu, m_ad4grid,
-           m_ad4grid.corner1(), m_ad4grid.corner2(), generator, m_verbosity, seed, bias_batch_list);
+           m_ad4grid.corner1(), m_ad4grid.corner2(), generator, m_verbosity, search_seed, bias_batch_list);
     }
     auto end = std::chrono::system_clock::now();
     std::cout << "CUDA Kernel running time: "
